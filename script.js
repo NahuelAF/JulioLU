@@ -9,11 +9,11 @@ const DEDICATORIAS = [
   'Sin importar que tan lejos estés, mientras estemos bajo el mismo cielo, siempre tendré la esperanza de verte en algun día, en algún momento.',
   'Contigo hasta lo simple se vuelve mi momento favorito del dia.',
   'Yo siempre estaré agradecido contigo, porque hubo un momento donde no estaba mamá ni papá, pero estabas tú.',
-  'Lo más bonito de mi día siempre será saber de ti, escuchar como te fue, reír contigo o simplemente compartir unos minutos de conversación que terminan alegrándome el corazón.',
+  'Lo más bonito de mi día siempre será saber de ti, escuchar como te fue, reír contigo para terminan alegrándome el corazón.',
   'Si pudiera estar donde realmente quiero estar, estaría abrazándote mientras huelo tu perfume y escucho los latidos de tu corazón.',
   'En mis días eres mi sol, en mis noches mi luna, en mis sueños una estrella y ante mis ojos la persona más bella.',
   'Nunca fui bueno demostrando mis sentimientos, pero tú tienes una versión mía que nadie más conoce.',
-  'Contigo entedí que el amor no es solo decir cosas bonitas. El amor es cuando alguien ve tu peor lado y aún asi elige quedarse prefiriendo enseñarte y ayudarte para que aprendas de tus errores en lugar de abandonarte.',
+  'Contigo entedí que el amor no es solo decir cosas bonitas. El amor es cuando alguien ve tu peor lado y aún asi elige quedarse prefiriendo enseñarte y ayudarte.',
   'No quiero un beso, quiero tus besos, no quiero amor, quiero tu amor y no quiero a alguien, te quiero a vos.'
 ];
 
@@ -34,6 +34,10 @@ function easeOutBounce(t) {
 
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - t, 3);
 }
 
 /* ---------------------- fondo de estrellas ambiental ---------------------- */
@@ -207,8 +211,17 @@ async function runAlphabetSequence(onDone) {
 }
 
 /* ================================================================
-   corazon "3D" con Canvas 2D puro (sin WebGL, sin librerias externas)
-   monton -> corazon rojo <-> Luciana, en bucle, con charco permanente
+   CORAZON 3D DE PARTICULAS (Canvas 2D puro, sin librerias externas)
+   ----------------------------------------------------------------
+   Secuencia:
+     1) LLUVIA   -> las particulas caen desde la letra "L" y arman
+                    un monton de arena en el suelo.
+     2) ASCENSO  -> el monton gira y se eleva formando un corazon 3D.
+     3) EN BUCLE -> el corazon gira suavemente, luego se "desarma"
+                    (estalla en particulas sueltas) y esas mismas
+                    particulas se reagrupan formando la palabra
+                    "Luciana"; se sostiene, se vuelve a desarmar y
+                    reforma el corazon. Y asi indefinidamente.
    ================================================================ */
 
 const FLOOR_Y = -1.9;
@@ -216,22 +229,25 @@ const MOUND_RADIUS = 1.9;
 const MOUND_PEAK = 0.55;
 const PUDDLE_RADIUS = 2.3;
 
-const RAIN_STAGGER = reducedMotion ? 0 : 900;
-const RAIN_DUR_MIN = reducedMotion ? 1 : 650;
-const RAIN_DUR_MAX = reducedMotion ? 1 : 1150;
-const HOLD_PILE = reducedMotion ? 0 : 420;
-const RISE_START = RAIN_STAGGER + RAIN_DUR_MAX + HOLD_PILE;
-const RISE_STAGGER = reducedMotion ? 0 : 650;
-const RISE_DUR_MIN = reducedMotion ? 1 : 1150;
-const RISE_DUR_MAX = reducedMotion ? 1 : 1650;
-const LOOP_START = RISE_START + RISE_STAGGER + RISE_DUR_MAX + 150;
+// Duraciones de cada etapa (ms). Con "reduced motion" todo colapsa casi a 0.
+const FASES = reducedMotion
+  ? {
+      rainStagger: 0, rainDurMin: 1, rainDurMax: 1, pileHold: 0,
+      riseStagger: 0, riseDurMin: 1, riseDurMax: 1,
+      shapeHold: 1, shatterStagger: 0, shatterDurMin: 1, shatterDurMax: 1
+    }
+  : {
+      rainStagger: 900, rainDurMin: 1650, rainDurMax: 2150, pileHold: 420,
+      riseStagger: 650, riseDurMin: 2150, riseDurMax: 2650,
+      shapeHold: 5200, shatterStagger: 550, shatterDurMin: 2150, shatterDurMax: 2650
+    };
 
-const HOLD_SHAPE = reducedMotion ? 1 : 3400;
-const MORPH_STAGGER = reducedMotion ? 0 : 600;
-const MORPH_DUR_MIN = reducedMotion ? 1 : 1250;
-const MORPH_DUR_MAX = reducedMotion ? 1 : 1800;
-const CYCLE_HALF = HOLD_SHAPE + MORPH_STAGGER + MORPH_DUR_MAX;
-const FULL_PERIOD = CYCLE_HALF * 2;
+const RAIN_END = FASES.rainStagger + FASES.rainDurMax;
+const RISE_START = RAIN_END + FASES.pileHold;
+const RISE_END = RISE_START + FASES.riseStagger + FASES.riseDurMax;
+const LOOP_START = RISE_END + 150;
+const HALF_CICLO = FASES.shapeHold + FASES.shatterStagger + FASES.shatterDurMax;
+const CICLO_COMPLETO = HALF_CICLO * 2;
 
 function pointInPolygon(px, py, poly) {
   let inside = false;
@@ -260,13 +276,28 @@ function puddlePosition() {
   return { x: Math.cos(theta) * r, y: FLOOR_Y + rand(-0.02, 0.05), z: Math.sin(theta) * r };
 }
 
-function swirlControl(a, b) {
+// Punto de control para un arco (bezier cuadratica) entre dos puntos, con un
+// leve giro aleatorio: da la sensacion de que las particulas "vuelan" en
+// espiral en vez de moverse en linea recta.
+function swirlControl(a, b, altura = [0.9, 1.6], giro = [0.5, 1.4]) {
   const midX = (a.x + b.x) / 2;
   const midZ = (a.z + b.z) / 2;
-  const midY = Math.max(a.y, b.y) + rand(0.9, 1.6);
-  const angle = rand(0.5, 1.4) * (Math.random() < 0.5 ? -1 : 1);
+  const midY = Math.max(a.y, b.y) + rand(altura[0], altura[1]);
+  const angle = rand(giro[0], giro[1]) * (Math.random() < 0.5 ? -1 : 1);
   const cos = Math.cos(angle), sin = Math.sin(angle);
   return { x: midX * cos - midZ * sin, y: midY, z: midX * sin + midZ * cos };
+}
+
+// Punto de "estallido": empuja a la particula lejos de su forma actual en
+// una direccion aleatoria propia, simulando que la figura se desarma.
+function shatterPoint(from, radius) {
+  const theta = rand(0, Math.PI * 2);
+  const phi = rand(-0.6, 0.6);
+  return {
+    x: from.x + Math.cos(theta) * Math.cos(phi) * radius,
+    y: from.y + Math.sin(phi) * radius * 1.1,
+    z: from.z + Math.sin(theta) * Math.cos(phi) * radius
+  };
 }
 
 function buildHeartContour(targetW, targetH, segments) {
@@ -310,25 +341,25 @@ function buildHeartFill(contour, count) {
 
 function buildNamePoints(targetWidth, targetHeight, desiredCount) {
   const off = document.createElement('canvas');
-  off.width = 760;
-  off.height = 260;
+  off.width = 1200;
+  off.height = 420;
   const octx = off.getContext('2d');
   octx.fillStyle = '#ffffff';
-  if ('letterSpacing' in octx) octx.letterSpacing = '6px';
-  octx.font = "600 128px 'Playfair Display', serif";
+  if ('letterSpacing' in octx) octx.letterSpacing = '10px';
+  octx.font = "700 190px 'Playfair Display', serif";
   octx.textAlign = 'center';
   octx.textBaseline = 'middle';
   octx.fillText(NOMBRE, off.width / 2, off.height / 2);
 
   const data = octx.getImageData(0, 0, off.width, off.height).data;
   const raw = [];
-  const step = 3;
+  const step = 2;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 
   for (let y = 0; y < off.height; y += step) {
     for (let x = 0; x < off.width; x += step) {
       const idx = (y * off.width + x) * 4;
-      if (data[idx + 3] > 140) {
+      if (data[idx + 3] > 120) {
         raw.push({ x, y });
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -355,10 +386,21 @@ function buildNamePoints(targetWidth, targetHeight, desiredCount) {
     const tmp = raw[i]; raw[i] = raw[j]; raw[j] = tmp;
   }
 
+  // si sobran particulas y hay que repetir puntos, las esparcimos un poco
+  // en vez de apilarlas exactamente encima, para que la letra se vea solida
+  const jitter = step * scale * 0.6;
+
   const picked = [];
   for (let i = 0; i < desiredCount; i++) {
     const src = raw[i % raw.length];
-    picked.push({ x: src.x * scale + offX, y: -(src.y * scale + offY), z: rand(-0.12, 0.12) });
+    const vuelta = Math.floor(i / raw.length);
+    const jx = vuelta > 0 ? rand(-jitter, jitter) : 0;
+    const jy = vuelta > 0 ? rand(-jitter, jitter) : 0;
+    picked.push({
+      x: src.x * scale + offX + jx,
+      y: -(src.y * scale + offY) - jy,
+      z: rand(-0.1, 0.1)
+    });
   }
   return picked;
 }
@@ -377,35 +419,48 @@ function makeGlowSprite(core, mid, edge) {
   return c;
 }
 
-function makeMorphParticle(heartTarget, nameTarget, origin) {
+// Crea una particula que: cae del cielo -> se apila en el suelo ->
+// asciende en espiral hacia el corazon -> en bucle se desarma/reforma
+// entre el corazon y el nombre.
+function makeParticle(heartTarget, nameTarget, origin) {
   const pile = pilePosition();
   const sky = { x: origin.x + rand(-0.15, 0.15), y: origin.y + rand(0.4, 2.4), z: origin.z + rand(-0.12, 0.12) };
+
   return {
     sky, pile,
     heart: heartTarget,
     name: nameTarget,
+
+    // etapa 1: lluvia
+    rainStart: rand(0, FASES.rainStagger),
+    rainDur: rand(FASES.rainDurMin, FASES.rainDurMax),
+
+    // etapa 2: ascenso del monton hacia el corazon
+    riseStagger: rand(0, FASES.riseStagger),
+    riseDur: rand(FASES.riseDurMin, FASES.riseDurMax),
     ctrlPileHeart: swirlControl(pile, heartTarget),
-    ctrlHeartName: swirlControl(heartTarget, nameTarget),
-    ctrlNameHeart: swirlControl(nameTarget, heartTarget),
-    startTimeRain: rand(0, RAIN_STAGGER),
-    durationRain: rand(RAIN_DUR_MIN, RAIN_DUR_MAX),
-    riseStagger: rand(0, RISE_STAGGER),
-    riseDur: rand(RISE_DUR_MIN, RISE_DUR_MAX),
+
+    // etapa 3: bucle desarmar/reformar (corazon <-> nombre)
     cycleStaggerFrac: Math.random(),
     cycleDurFrac: Math.random(),
+    shatterHeartToName: shatterPoint(heartTarget, rand(1.6, 3.1)),
+    shatterNameToHeart: shatterPoint(nameTarget, rand(1.6, 3.1)),
+
     idlePhase: rand(0, Math.PI * 2),
     pos: { x: sky.x, y: sky.y, z: sky.z }
   };
 }
 
-function updateMorphParticle(p, elapsed, loopElapsed, now) {
-  if (elapsed < p.startTimeRain) {
+function updateParticle(p, elapsed, loopElapsed, now) {
+  // --- 1) esperando en el cielo, encima de la letra ---
+  if (elapsed < p.rainStart) {
     p.pos.x = p.sky.x; p.pos.y = p.sky.y; p.pos.z = p.sky.z;
     return;
   }
 
-  if (elapsed < p.startTimeRain + p.durationRain) {
-    const t = (elapsed - p.startTimeRain) / p.durationRain;
+  // --- 2) cayendo y apilandose en el suelo ---
+  if (elapsed < p.rainStart + p.rainDur) {
+    const t = (elapsed - p.rainStart) / p.rainDur;
     const e = easeOutBounce(t);
     p.pos.x = lerp(p.sky.x, p.pile.x, Math.min(1, t * 1.3));
     p.pos.y = lerp(p.sky.y, p.pile.y, e);
@@ -415,6 +470,7 @@ function updateMorphParticle(p, elapsed, loopElapsed, now) {
 
   const riseStart = RISE_START + p.riseStagger;
 
+  // --- 3) monton quieto (leve vibracion) esperando a subir ---
   if (elapsed < riseStart) {
     p.pos.x = p.pile.x + Math.sin(now / 900 + p.idlePhase) * 0.012;
     p.pos.y = p.pile.y + Math.cos(now / 1000 + p.idlePhase) * 0.01;
@@ -422,6 +478,7 @@ function updateMorphParticle(p, elapsed, loopElapsed, now) {
     return;
   }
 
+  // --- 4) el monton gira y asciende, tomando forma de corazon ---
   if (elapsed < riseStart + p.riseDur) {
     const t = (elapsed - riseStart) / p.riseDur;
     const e = easeInOutCubic(t);
@@ -437,65 +494,83 @@ function updateMorphParticle(p, elapsed, loopElapsed, now) {
     return;
   }
 
-  const cyclePos = loopElapsed % FULL_PERIOD;
-  const inFirstHalf = cyclePos < CYCLE_HALF;
-  const halfPos = inFirstHalf ? cyclePos : cyclePos - CYCLE_HALF;
-  const from = inFirstHalf ? p.heart : p.name;
-  const to = inFirstHalf ? p.name : p.heart;
-  const ctrl = inFirstHalf ? p.ctrlHeartName : p.ctrlNameHeart;
+  // --- 5) bucle infinito: corazon en reposo -> se desarma -> nombre en
+  //        reposo -> se desarma -> corazon ... ---
+  const cyclePos = loopElapsed % CICLO_COMPLETO;
+  const enPrimeraMitad = cyclePos < HALF_CICLO;
+  const localPos = enPrimeraMitad ? cyclePos : cyclePos - HALF_CICLO;
+  const from = enPrimeraMitad ? p.heart : p.name;
+  const to = enPrimeraMitad ? p.name : p.heart;
+  const shatter = enPrimeraMitad ? p.shatterHeartToName : p.shatterNameToHeart;
 
-  if (halfPos < HOLD_SHAPE) {
-    p.pos.x = from.x + Math.cos(now / 1400 + p.idlePhase) * 0.016;
-    p.pos.y = from.y + Math.sin(now / 1200 + p.idlePhase) * 0.02;
-    p.pos.z = from.z;
+  const idleWobble = (base) => ({
+    x: base.x + Math.cos(now / 1400 + p.idlePhase) * 0.016,
+    y: base.y + Math.sin(now / 1200 + p.idlePhase) * 0.02,
+    z: base.z
+  });
+
+  // 5a) la figura actual se sostiene, con una leve rotacion/respiracion
+  if (localPos < FASES.shapeHold) {
+    const w = idleWobble(from);
+    p.pos.x = w.x; p.pos.y = w.y; p.pos.z = w.z;
     return;
   }
 
-  const localT = halfPos - HOLD_SHAPE;
-  const myStagger = p.cycleStaggerFrac * MORPH_STAGGER;
-  const myDur = MORPH_DUR_MIN + p.cycleDurFrac * (MORPH_DUR_MAX - MORPH_DUR_MIN);
+  const t2 = localPos - FASES.shapeHold;
+  const myStagger = p.cycleStaggerFrac * FASES.shatterStagger;
+  const myDur = FASES.shatterDurMin + p.cycleDurFrac * (FASES.shatterDurMax - FASES.shatterDurMin);
 
-  if (localT < myStagger) {
-    p.pos.x = from.x + Math.cos(now / 1400 + p.idlePhase) * 0.016;
-    p.pos.y = from.y + Math.sin(now / 1200 + p.idlePhase) * 0.02;
-    p.pos.z = from.z;
+  // 5b) todavia no le toca desarmarse (stagger por particula)
+  if (t2 < myStagger) {
+    const w = idleWobble(from);
+    p.pos.x = w.x; p.pos.y = w.y; p.pos.z = w.z;
     return;
   }
 
-  if (localT < myStagger + myDur) {
-    const t = (localT - myStagger) / myDur;
-    const e = easeInOutCubic(t);
-    const mt = 1 - e;
-    p.pos.x = mt * mt * from.x + 2 * mt * e * ctrl.x + e * e * to.x;
-    p.pos.y = mt * mt * from.y + 2 * mt * e * ctrl.y + e * e * to.y;
-    p.pos.z = mt * mt * from.z + 2 * mt * e * ctrl.z + e * e * to.z;
+  // 5c) desarma (estalla hacia afuera) y luego se reforma en la figura destino
+  if (t2 < myStagger + myDur) {
+    const tt = (t2 - myStagger) / myDur;
+
+    if (tt < 0.42) {
+      // estalla: sale disparada desde "from" hacia su punto de estallido
+      const e = easeOutCubic(tt / 0.42);
+      p.pos.x = lerp(from.x, shatter.x, e);
+      p.pos.y = lerp(from.y, shatter.y, e);
+      p.pos.z = lerp(from.z, shatter.z, e);
+    } else {
+      // se reagrupa: viaja desde el punto de estallido hasta la figura destino
+      const e = easeInOutCubic((tt - 0.42) / 0.58);
+      p.pos.x = lerp(shatter.x, to.x, e);
+      p.pos.y = lerp(shatter.y, to.y, e);
+      p.pos.z = lerp(shatter.z, to.z, e);
+    }
     return;
   }
 
-  p.pos.x = to.x + Math.cos(now / 1400 + p.idlePhase) * 0.016;
-  p.pos.y = to.y + Math.sin(now / 1200 + p.idlePhase) * 0.02;
-  p.pos.z = to.z;
+  // 5d) ya llego a la figura destino, espera al resto con leve wobble
+  const w = idleWobble(to);
+  p.pos.x = w.x; p.pos.y = w.y; p.pos.z = w.z;
 }
 
 function makeCharcoParticle(target, origin) {
   const sky = { x: origin.x + rand(-0.2, 0.2), y: origin.y + rand(0.2, 1.6), z: origin.z + rand(-0.15, 0.15) };
   return {
     sky, floor: target,
-    startTimeRain: rand(0, RAIN_STAGGER * 1.3),
-    durationRain: rand(RAIN_DUR_MIN, RAIN_DUR_MAX * 1.1),
+    rainStart: rand(0, FASES.rainStagger * 1.3),
+    rainDur: rand(FASES.rainDurMin, FASES.rainDurMax * 1.1),
     idlePhase: rand(0, Math.PI * 2),
     pos: { x: sky.x, y: sky.y, z: sky.z }
   };
 }
 
 function updateCharcoParticle(p, elapsed, now) {
-  if (elapsed < p.startTimeRain) {
+  if (elapsed < p.rainStart) {
     p.pos.x = p.sky.x; p.pos.y = p.sky.y; p.pos.z = p.sky.z;
     return;
   }
 
-  if (elapsed < p.startTimeRain + p.durationRain) {
-    const t = (elapsed - p.startTimeRain) / p.durationRain;
+  if (elapsed < p.rainStart + p.rainDur) {
+    const t = (elapsed - p.rainStart) / p.rainDur;
     const e = easeOutBounce(t);
     p.pos.x = lerp(p.sky.x, p.floor.x, Math.min(1, t * 1.3));
     p.pos.y = lerp(p.sky.y, p.floor.y, e);
@@ -519,7 +594,7 @@ class HeartScene {
     this.pitch = 0;
     this.w = 300;
     this.h = 300;
-    this.morph = [];
+    this.particulas = [];
     this.charco = [];
     this.formationStartTime = undefined;
     this.loopStartTime = undefined;
@@ -636,7 +711,7 @@ class HeartScene {
     const heartBrillo = heartContour.map((p) => ({ x: p.x, y: p.y, z: rand(-0.14, 0.14) }));
 
     const totalName = heartFill.length + heartBrillo.length;
-    const nameAll = buildNamePoints(3.05, 1.6, totalName);
+    const nameAll = buildNamePoints(3.7, 1.95, totalName);
     const namePrincipal = nameAll.slice(0, heartFill.length);
     const nameBrillo = nameAll.slice(heartFill.length, totalName);
 
@@ -644,16 +719,16 @@ class HeartScene {
     this.formationStartTime = now;
     this.loopStartTime = now + LOOP_START;
 
-    this.morph = [];
+    this.particulas = [];
     for (let i = 0; i < heartFill.length; i++) {
-      const p = makeMorphParticle(heartFill[i], namePrincipal[i], origin);
+      const p = makeParticle(heartFill[i], namePrincipal[i], origin);
       p.baseSize = 0.062; p.opacity = 0.6; p.sprite = this.spriteFill;
-      this.morph.push(p);
+      this.particulas.push(p);
     }
     for (let i = 0; i < heartBrillo.length; i++) {
-      const p = makeMorphParticle(heartBrillo[i], nameBrillo[i], origin);
+      const p = makeParticle(heartBrillo[i], nameBrillo[i], origin);
       p.baseSize = 0.1; p.opacity = 0.95; p.sprite = this.spriteBrillo;
-      this.morph.push(p);
+      this.particulas.push(p);
     }
 
     this.charco = Array.from({ length: 130 }, () => makeCharcoParticle(puddlePosition(), origin));
@@ -664,16 +739,19 @@ class HeartScene {
     return sleep(totalTime);
   }
 
+  // Devuelve true durante los tramos donde conviene que la escena gire un
+  // poco mas rapido: mientras el monton sube y toma forma, y mientras la
+  // figura se esta desarmando/reformando.
   isBoosted(now) {
     if (this.formationStartTime === undefined) return false;
     const elapsed = now - this.formationStartTime;
-    if (elapsed >= RISE_START && elapsed <= RISE_START + RISE_STAGGER + RISE_DUR_MAX) return true;
+    if (elapsed >= RISE_START && elapsed <= RISE_END) return true;
     if (reducedMotion || this.loopStartTime === undefined) return false;
     const loopElapsed = now - this.loopStartTime;
     if (loopElapsed < 0) return false;
-    const cyclePos = loopElapsed % FULL_PERIOD;
-    const halfPos = cyclePos < CYCLE_HALF ? cyclePos : cyclePos - CYCLE_HALF;
-    return halfPos >= HOLD_SHAPE;
+    const cyclePos = loopElapsed % CICLO_COMPLETO;
+    const localPos = cyclePos < HALF_CICLO ? cyclePos : cyclePos - HALF_CICLO;
+    return localPos >= FASES.shapeHold;
   }
 
   render(now) {
@@ -705,8 +783,8 @@ class HeartScene {
       drawList.push({ proj, size: 0.085, sprite: this.spriteCharco, opacity: 0.7 });
     }
 
-    for (const p of this.morph) {
-      updateMorphParticle(p, elapsed, loopElapsed, now);
+    for (const p of this.particulas) {
+      updateParticle(p, elapsed, loopElapsed, now);
       const proj = this.project(p.pos.x, p.pos.y, p.pos.z);
       drawList.push({ proj, size: p.baseSize, sprite: p.sprite, opacity: p.opacity });
     }
